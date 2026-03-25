@@ -1,0 +1,9 @@
+{
+  "name": "EAT N MOVE SMART",
+  "description": "AI-powered assistant for workout posture analysis and packaged food nutritional interpretation.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone",
+    "display-capture"
+  ]
+}
