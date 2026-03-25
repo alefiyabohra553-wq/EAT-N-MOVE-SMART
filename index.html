@@ -1,0 +1,933 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>EAT N MOVE SMART</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- Chart.js -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f8fafc;
+            color: #1e293b;
+        }
+        .selection-bg-emerald-100::selection {
+            background-color: #d1fae5;
+            color: #064e3b;
+        }
+        .animate-pulse {
+            animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+        }
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: .5; }
+        }
+        .animate-spin {
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            from { transform: rotate(0deg); }
+            to { transform: rotate(360deg); }
+        }
+        .glass-header {
+            background-color: rgba(255, 255, 255, 0.8);
+            backdrop-filter: blur(12px);
+            border-bottom: 1px solid #e2e8f0;
+        }
+        .card-shadow {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.05), 0 8px 10px -6px rgba(0, 0, 0, 0.05);
+        }
+        .transition-all {
+            transition-property: all;
+            transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+            transition-duration: 300ms;
+        }
+        .hover-scale:hover {
+            transform: scale(1.02);
+        }
+        .active-scale:active {
+            transform: scale(0.98);
+        }
+        .camera-overlay {
+            background-color: rgba(0, 0, 0, 0.5);
+            backdrop-filter: blur(8px);
+        }
+    </style>
+</head>
+<body class="selection-bg-emerald-100">
+    <div id="app"></div>
+
+    <script type="module">
+        import { GoogleGenAI } from "https://esm.run/@google/genai";
+
+        // --- Constants ---
+        const FUN_FACTS = [
+            "Did you know? Laughing for 10-15 minutes a day can burn up to 40 calories!",
+            "Fun Fact: Your heart beats about 100,000 times a day.",
+            "Did you know? Drinking water can boost your metabolism by 24-30% over 1-1.5 hours.",
+            "Fun Fact: Muscle tissue burns more calories than fat tissue, even at rest!",
+            "Did you know? Apples are more effective at waking you up in the morning than coffee!"
+        ];
+
+        const SYSTEM_INSTRUCTION = `You are an expert health and fitness assistant. 
+        When analyzing workout videos, focus on joint angles, back straightness, and range of motion.
+        When analyzing food labels, focus on serving sizes, hidden sugars, and sodium levels.
+        ALWAYS return valid JSON. If you cannot find specific data, provide your best estimate based on the visual context.`;
+
+        // --- State Management ---
+        let state = {
+            step: 'login', // 'login', 'selection', 'upload', 'result', 'dashboard'
+            mode: null, // 'posture', 'food'
+            userInfo: JSON.parse(localStorage.getItem('eat-move-user')) || { name: '', age: '', email: '' },
+            history: JSON.parse(localStorage.getItem('eat-move-history')) || [],
+            loading: false,
+            result: null,
+            captureSource: null, // 'camera', 'screen'
+            currentFunFact: FUN_FACTS[0],
+            isRecording: false
+        };
+
+        if (state.userInfo.name) {
+            state.step = 'selection';
+        }
+
+        function setState(newState) {
+            state = { ...state, ...newState };
+            render();
+            if (state.userInfo.name) {
+                localStorage.setItem('eat-move-user', JSON.stringify(state.userInfo));
+            }
+            localStorage.setItem('eat-move-history', JSON.stringify(state.history));
+        }
+
+        // --- AI Service ---
+        const ai = new GoogleGenAI({ apiKey: import.meta.env.GEMINI_API_KEY || "" });
+
+        async function fileToBase64(file) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.readAsDataURL(file);
+                reader.onload = () => resolve(reader.result.split(',')[1]);
+                reader.onerror = error => reject(error);
+            });
+        }
+
+        async function analyzePosture(file) {
+            const base64Data = await fileToBase64(file);
+            const response = await ai.models.generateContent({
+                model: "gemini-3-flash-preview",
+                contents: [
+                    {
+                        parts: [
+                            { text: "Analyze this workout video/image. Identify the exercise. Check for posture correctness. Provide improvement suggestions and risk alerts. Return a JSON with: exerciseName (string), correctnessScore (number 0-100), suggestions (array of strings), risks (array of strings), tips (array of strings), funFact (string), improvementSteps (array of objects with {step: string, emoji: string})." },
+                            { inlineData: { mimeType: file.type || "video/mp4", data: base64Data } }
+                        ]
+                    }
+                ],
+                config: { 
+                    systemInstruction: SYSTEM_INSTRUCTION,
+                    responseMimeType: "application/json" 
+                }
+            });
+
+            const raw = JSON.parse(response.text);
+            return {
+                id: Math.random().toString(36).substr(2, 9),
+                date: new Date().toISOString(),
+                type: 'posture',
+                title: raw.exerciseName || "Workout Analysis",
+                score: raw.correctnessScore ?? 70,
+                data: raw,
+                suggestions: raw.suggestions || ["Keep your back straight", "Focus on controlled movements"],
+                risks: raw.risks || [],
+                tips: raw.tips || ["Stay hydrated", "Warm up before exercise"],
+                funFact: raw.funFact || "Exercise releases endorphins that make you happy!",
+                improvementSteps: raw.improvementSteps || [
+                    { step: "Keep chest up", emoji: "⬆️" },
+                    { step: "Engage core", emoji: "🛡️" },
+                    { step: "Breathe steadily", emoji: "🌬️" }
+                ]
+            };
+        }
+
+        async function analyzeFood(file) {
+            const base64Data = await fileToBase64(file);
+            const response = await ai.models.generateContent({
+                model: "gemini-3-flash-preview",
+                contents: [
+                    {
+                        parts: [
+                            { text: "Analyze this food label image. Extract nutrition data. Simplify values. Show health indicators (low/medium/high) for sugar, salt, fat. Return a JSON with: productName (string), nutritionData (object with keys like 'Calories', 'Protein', etc.), healthIndicators (object with sugar, salt, fat as {level: 'low'|'medium'|'high', value: string}), suggestions (array of strings), tips (array of strings), funFact (string), verdict (string: 'YES', 'NO', or 'MODERATION'), verdictReason (string)." },
+                            { inlineData: { mimeType: file.type || "image/jpeg", data: base64Data } }
+                        ]
+                    }
+                ],
+                config: { 
+                    systemInstruction: SYSTEM_INSTRUCTION,
+                    responseMimeType: "application/json" 
+                }
+            });
+
+            const raw = JSON.parse(response.text);
+            return {
+                id: Math.random().toString(36).substr(2, 9),
+                date: new Date().toISOString(),
+                type: 'food',
+                title: raw.productName || "Food Analysis",
+                data: raw,
+                suggestions: raw.suggestions || ["Check for hidden sugars", "Look at the serving size"],
+                tips: raw.tips || ["Prefer whole foods", "Cook at home more often"],
+                funFact: raw.funFact || "Honey is the only food that doesn't spoil!",
+                verdict: raw.verdict || 'MODERATION',
+                verdictReason: raw.verdictReason || "Balanced nutritional profile but watch the portions."
+            };
+        }
+
+        // --- Media Handling ---
+        let mediaStream = null;
+        let mediaRecorder = null;
+        let chunks = [];
+
+        async function startMedia(sourceType) {
+            try {
+                if (sourceType === 'camera') {
+                    try {
+                        mediaStream = await navigator.mediaDevices.getUserMedia({ 
+                            video: { facingMode: { ideal: 'environment' } }, 
+                            audio: state.mode === 'posture' 
+                        });
+                    } catch (e) {
+                        mediaStream = await navigator.mediaDevices.getUserMedia({ 
+                            video: true,
+                            audio: false
+                        });
+                    }
+                } else {
+                    try {
+                        mediaStream = await navigator.mediaDevices.getDisplayMedia({ 
+                            video: true, 
+                            audio: state.mode === 'posture' 
+                        });
+                    } catch (e) {
+                        mediaStream = await navigator.mediaDevices.getDisplayMedia({ 
+                            video: true,
+                            audio: false
+                        });
+                    }
+                }
+                setState({ captureSource: sourceType });
+                const video = document.getElementById('preview-video');
+                if (video) video.srcObject = mediaStream;
+            } catch (err) {
+                console.error("Media error:", err);
+                alert(`Could not access ${sourceType}. Please check permissions.`);
+            }
+        }
+
+        function stopMedia() {
+            if (mediaStream) {
+                mediaStream.getTracks().forEach(track => track.stop());
+                mediaStream = null;
+            }
+            setState({ captureSource: null, isRecording: false });
+        }
+
+        function takePhoto() {
+            const video = document.getElementById('preview-video');
+            const canvas = document.createElement('canvas');
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(video, 0, 0);
+            canvas.toBlob((blob) => {
+                if (blob) processAnalysis(blob);
+            }, 'image/jpeg');
+        }
+
+        function startRecording() {
+            if (!mediaStream) return;
+            setState({ isRecording: true });
+            chunks = [];
+            mediaRecorder = new MediaRecorder(mediaStream);
+            mediaRecorder.ondataavailable = (e) => chunks.push(e.data);
+            mediaRecorder.onstop = () => {
+                const blob = new Blob(chunks, { type: 'video/mp4' });
+                processAnalysis(blob);
+            };
+            mediaRecorder.start();
+        }
+
+        function stopRecording() {
+            if (mediaRecorder) {
+                mediaRecorder.stop();
+                setState({ isRecording: false });
+            }
+        }
+
+        async function processAnalysis(media) {
+            stopMedia();
+            setState({ loading: true, step: 'upload' });
+            try {
+                let res;
+                if (state.mode === 'posture') {
+                    res = await analyzePosture(media);
+                } else {
+                    res = await analyzeFood(media);
+                }
+                setState({ 
+                    result: res, 
+                    history: [res, ...state.history], 
+                    loading: false, 
+                    step: 'result' 
+                });
+            } catch (error) {
+                console.error("Analysis failed", error);
+                alert("Analysis failed. Please try again with a clearer image/video.");
+                setState({ loading: false });
+            }
+        }
+
+        // --- Rendering ---
+        function render() {
+            const app = document.getElementById('app');
+            app.innerHTML = `
+                <header class="fixed top-0 w-full glass-header z-50">
+                    <div class="max-w-5xl mx-auto px-4 h-16 flex items-center justify-between">
+                        <div class="flex items-center gap-2 cursor-pointer" id="logo">
+                            <div class="bg-emerald-500 p-1.5 rounded-lg">
+                                <i data-lucide="zap" class="w-5 h-5 text-white fill-white"></i>
+                            </div>
+                            <h1 class="text-xl font-bold tracking-tight text-slate-900">
+                                EAT N MOVE <span class="text-emerald-600">SMART</span>
+                            </h1>
+                        </div>
+                        ${state.userInfo.name ? `
+                            <div class="flex items-center gap-3 text-sm font-medium text-slate-600 cursor-pointer hover:bg-slate-50 p-1 rounded-full transition-colors" id="user-profile">
+                                <span class="hidden sm:inline">Welcome, ${state.userInfo.name}</span>
+                                <div class="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center border border-slate-200">
+                                    <i data-lucide="user" class="w-4 h-4"></i>
+                                </div>
+                            </div>
+                        ` : ''}
+                    </div>
+                </header>
+
+                <main class="pt-24 pb-12 px-4 max-w-4xl mx-auto">
+                    ${renderStep()}
+                </main>
+
+                ${state.captureSource ? renderCamera() : ''}
+            `;
+
+            lucide.createIcons();
+            attachEventListeners();
+            if (state.step === 'result' && state.result && state.mode === 'posture') {
+                renderChart();
+            }
+        }
+
+        function renderStep() {
+            switch (state.step) {
+                case 'login': return renderLogin();
+                case 'selection': return renderSelection();
+                case 'upload': return renderUpload();
+                case 'result': return renderResult();
+                case 'dashboard': return renderDashboard();
+                default: return '';
+            }
+        }
+
+        function renderLogin() {
+            return `
+                <div class="max-w-md mx-auto">
+                    <div class="text-center mb-8">
+                        <h2 class="text-3xl font-bold text-slate-900 mb-2">Get Started</h2>
+                        <p class="text-slate-500">Join the smart health revolution today.</p>
+                    </div>
+                    <form id="login-form" class="bg-white p-8 rounded-3xl card-shadow border border-slate-100 space-y-6">
+                        <div class="space-y-2">
+                            <label class="text-sm font-semibold text-slate-700 flex items-center gap-2">
+                                <i data-lucide="user" class="w-4 h-4 text-emerald-500"></i> Full Name
+                            </label>
+                            <input type="text" id="user-name" required placeholder="Enter your name" class="w-full px-4 py-3 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all" value="${state.userInfo.name}">
+                        </div>
+                        <div class="space-y-2">
+                            <label class="text-sm font-semibold text-slate-700 flex items-center gap-2">
+                                <i data-lucide="calendar" class="w-4 h-4 text-emerald-500"></i> Age
+                            </label>
+                            <input type="number" id="user-age" required placeholder="Your age" class="w-full px-4 py-3 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all" value="${state.userInfo.age}">
+                        </div>
+                        <div class="space-y-2">
+                            <label class="text-sm font-semibold text-slate-700 flex items-center gap-2">
+                                <i data-lucide="mail" class="w-4 h-4 text-emerald-500"></i> Email Address
+                            </label>
+                            <input type="email" id="user-email" required placeholder="hello@example.com" class="w-full px-4 py-3 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all" value="${state.userInfo.email}">
+                        </div>
+                        <button type="submit" class="w-full bg-slate-900 hover:bg-slate-800 text-white font-bold py-4 rounded-xl transition-all active-scale flex items-center justify-center gap-2 group">
+                            Continue <i data-lucide="chevron-right" class="w-5 h-5 group-hover:translate-x-1 transition-transform"></i>
+                        </button>
+                    </form>
+                </div>
+            `;
+        }
+
+        function renderSelection() {
+            return `
+                <div class="space-y-8">
+                    <div class="text-center max-w-2xl mx-auto">
+                        <h2 class="text-4xl font-bold text-slate-900 mb-4 tracking-tight">What would you like to check today?</h2>
+                        <p class="text-lg text-slate-500">Choose an AI-powered analysis to improve your lifestyle.</p>
+                    </div>
+                    <div class="grid sm:grid-cols-2 gap-6">
+                        <button id="btn-posture" class="group relative bg-white rounded-[2.5rem] border-2 border-slate-100 hover:border-emerald-500 transition-all text-left card-shadow overflow-hidden">
+                            <div class="h-48 overflow-hidden">
+                                <img src="https://images.unsplash.com/photo-1517836357463-d25dfeac3438?auto=format&fit=crop&q=80&w=800" alt="Workout" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" referrerpolicy="no-referrer">
+                            </div>
+                            <div class="p-8">
+                                <div class="bg-emerald-100 w-12 h-12 rounded-xl flex items-center justify-center mb-4 group-hover:bg-emerald-500 group-hover:text-white transition-colors">
+                                    <i data-lucide="activity" class="w-6 h-6"></i>
+                                </div>
+                                <h3 class="text-2xl font-bold text-slate-900 mb-2">Posture Check</h3>
+                                <p class="text-slate-500 mb-4">Analyze your workout form to prevent injuries and maximize gains.</p>
+                                <div class="flex items-center gap-2 text-emerald-600 font-bold">
+                                    Start Analysis <i data-lucide="chevron-right" class="w-4 h-4"></i>
+                                </div>
+                            </div>
+                        </button>
+
+                        <button id="btn-food" class="group relative bg-white rounded-[2.5rem] border-2 border-slate-100 hover:border-orange-500 transition-all text-left card-shadow overflow-hidden">
+                            <div class="h-48 overflow-hidden">
+                                <img src="https://images.unsplash.com/photo-1490645935967-10de6ba17061?auto=format&fit=crop&q=80&w=800" alt="Food" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" referrerpolicy="no-referrer">
+                            </div>
+                            <div class="p-8">
+                                <div class="bg-orange-100 w-12 h-12 rounded-xl flex items-center justify-center mb-4 group-hover:bg-orange-500 group-hover:text-white transition-colors">
+                                    <i data-lucide="utensils" class="w-6 h-6"></i>
+                                </div>
+                                <h3 class="text-2xl font-bold text-slate-900 mb-2">Food Check</h3>
+                                <p class="text-slate-500 mb-4">Scan packaged food labels to understand what's really inside.</p>
+                                <div class="flex items-center gap-2 text-orange-600 font-bold">
+                                    Start Analysis <i data-lucide="chevron-right" class="w-4 h-4"></i>
+                                </div>
+                            </div>
+                        </button>
+                    </div>
+                    
+                    <div class="bg-indigo-50 border border-indigo-100 p-6 rounded-3xl flex items-start gap-4">
+                        <div class="bg-indigo-100 p-2 rounded-xl">
+                            <i data-lucide="zap" class="w-5 h-5 text-indigo-600"></i>
+                        </div>
+                        <div>
+                            <h4 class="font-bold text-indigo-900 mb-1">Quick Tip!</h4>
+                            <p class="text-indigo-700 italic">"${state.currentFunFact}"</p>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderUpload() {
+            return `
+                <div class="max-w-2xl mx-auto">
+                    <button id="btn-back" class="flex items-center gap-2 text-slate-500 hover:text-slate-900 mb-8 font-medium transition-colors">
+                        <i data-lucide="arrow-left" class="w-4 h-4"></i> Back to selection
+                    </button>
+                    
+                    <div class="text-center mb-10">
+                        <h2 class="text-3xl font-bold text-slate-900 mb-3">
+                            ${state.mode === 'posture' ? 'Analyze Workout' : 'Analyze Food Label'}
+                        </h2>
+                        <p class="text-slate-500">
+                            ${state.mode === 'posture' 
+                                ? 'Use your camera or upload a video for a quick form check.' 
+                                : 'Scan a label directly or upload a photo from your gallery.'}
+                        </p>
+                    </div>
+
+                    <div class="grid ${state.mode === 'posture' ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-4 mb-8">
+                        <button id="btn-camera" class="flex flex-col items-center justify-center gap-4 p-8 bg-emerald-500 text-white rounded-[2rem] hover:bg-emerald-600 transition-all shadow-lg shadow-emerald-200">
+                            <div class="bg-white/20 p-4 rounded-full">
+                                <i data-lucide="activity" class="w-8 h-8"></i>
+                            </div>
+                            <span class="font-bold text-lg">Use Camera</span>
+                        </button>
+
+                        ${state.mode === 'posture' ? `
+                            <button id="btn-screen" class="flex flex-col items-center justify-center gap-4 p-8 bg-indigo-500 text-white rounded-[2rem] hover:bg-indigo-600 transition-all shadow-lg shadow-indigo-200">
+                                <div class="bg-white/20 p-4 rounded-full">
+                                    <i data-lucide="monitor" class="w-8 h-8"></i>
+                                </div>
+                                <span class="font-bold text-lg">Share Screen</span>
+                            </button>
+                        ` : ''}
+
+                        <div class="relative group">
+                            <input type="file" id="file-upload" accept="${state.mode === 'posture' ? 'video/*' : 'image/*'}" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10" ${state.loading ? 'disabled' : ''}>
+                            <div class="h-full flex flex-col items-center justify-center gap-4 p-8 bg-white border-2 border-slate-200 rounded-[2rem] group-hover:border-emerald-500 transition-all">
+                                <div class="bg-slate-100 p-4 rounded-full group-hover:bg-emerald-100 transition-colors">
+                                    <i data-lucide="upload" class="w-8 h-8 text-slate-400 group-hover:text-emerald-600"></i>
+                                </div>
+                                <span class="font-bold text-lg text-slate-900">Upload File</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    ${state.loading ? `
+                        <div class="bg-white p-12 rounded-[3rem] border border-slate-100 flex flex-col items-center gap-4 text-center">
+                            <i data-lucide="loader-2" class="w-12 h-12 text-emerald-500 animate-spin"></i>
+                            <p class="text-xl font-bold text-slate-900">AI is analyzing your ${state.mode}...</p>
+                            <p class="text-slate-500">Extracting data and generating insights. Please wait.</p>
+                        </div>
+                    ` : `
+                        <div class="mt-12 grid grid-cols-3 gap-4">
+                            <div class="bg-white p-4 rounded-2xl border border-slate-100 text-center">
+                                <div class="text-emerald-500 font-bold text-xl mb-1">100%</div>
+                                <div class="text-xs text-slate-500 uppercase tracking-wider font-bold">Secure</div>
+                            </div>
+                            <div class="bg-white p-4 rounded-2xl border border-slate-100 text-center">
+                                <div class="text-emerald-500 font-bold text-xl mb-1">AI</div>
+                                <div class="text-xs text-slate-500 uppercase tracking-wider font-bold">Powered</div>
+                            </div>
+                            <div class="bg-white p-4 rounded-2xl border border-slate-100 text-center">
+                                <div class="text-emerald-500 font-bold text-xl mb-1">Fast</div>
+                                <div class="text-xs text-slate-500 uppercase tracking-wider font-bold">Results</div>
+                            </div>
+                        </div>
+                    `}
+                </div>
+            `;
+        }
+
+        function renderResult() {
+            const res = state.result;
+            return `
+                <div class="space-y-8">
+                    <div class="flex items-center justify-between">
+                        <h2 class="text-3xl font-bold text-slate-900">${res.title}</h2>
+                        <div class="flex gap-3">
+                            <button id="btn-view-history" class="px-6 py-2 bg-slate-100 hover:bg-slate-200 rounded-full font-bold text-slate-600 transition-colors">
+                                View History
+                            </button>
+                            <button id="btn-new-check" class="px-6 py-2 bg-emerald-500 hover:bg-emerald-600 text-white rounded-full font-bold transition-colors">
+                                New Check
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="grid lg:grid-cols-3 gap-8">
+                        <div class="lg:col-span-2 space-y-8">
+                            ${state.mode === 'posture' ? `
+                                <div class="bg-white p-8 rounded-[2.5rem] card-shadow border border-slate-100">
+                                    <div class="flex items-center justify-between mb-8">
+                                        <h3 class="text-xl font-bold">Posture Score</h3>
+                                        <div class="px-4 py-1 rounded-full text-sm font-bold ${
+                                            res.score > 80 ? 'bg-emerald-100 text-emerald-700' : 
+                                            res.score > 50 ? 'bg-orange-100 text-orange-700' : 'bg-red-100 text-red-700'
+                                        }">
+                                            ${res.score > 80 ? 'Excellent' : res.score > 50 ? 'Needs Work' : 'High Risk'}
+                                        </div>
+                                    </div>
+                                    
+                                    <div class="h-64 w-full">
+                                        <canvas id="score-chart"></canvas>
+                                    </div>
+                                    
+                                    <div class="mt-8 grid grid-cols-2 gap-4">
+                                        <div class="bg-slate-50 p-4 rounded-2xl">
+                                            <div class="text-slate-500 text-xs font-bold uppercase mb-1">Status</div>
+                                            <div class="font-bold text-slate-900">${res.score}% Correct</div>
+                                        </div>
+                                        <div class="bg-slate-50 p-4 rounded-2xl">
+                                            <div class="text-slate-500 text-xs font-bold uppercase mb-1">Risk Level</div>
+                                            <div class="font-bold text-slate-900">${res.risks.length > 0 ? 'Moderate' : 'Low'}</div>
+                                        </div>
+                                    </div>
+
+                                    ${res.improvementSteps ? `
+                                        <div class="mt-10">
+                                            <h4 class="font-bold text-slate-900 mb-6 flex items-center gap-2">
+                                                <i data-lucide="zap" class="w-5 h-5 text-emerald-500"></i> How to Level Up Your Form
+                                            </h4>
+                                            <div class="grid sm:grid-cols-3 gap-4">
+                                                ${res.improvementSteps.map(step => `
+                                                    <div class="bg-emerald-50/50 p-6 rounded-3xl border border-emerald-100 text-center group hover:bg-emerald-50 transition-colors">
+                                                        <div class="text-4xl mb-3 group-hover:scale-110 transition-transform">${step.emoji}</div>
+                                                        <div class="text-sm font-bold text-emerald-900">${step.step}</div>
+                                                    </div>
+                                                `).join('')}
+                                            </div>
+                                        </div>
+                                    ` : ''}
+                                </div>
+                            ` : `
+                                <div class="bg-white p-8 rounded-[2.5rem] card-shadow border border-slate-100">
+                                    <div class="flex items-center justify-between mb-8">
+                                        <h3 class="text-xl font-bold">Health Indicators</h3>
+                                        <div class="flex items-center gap-2 px-4 py-2 rounded-2xl font-black text-sm tracking-widest ${
+                                            res.verdict === 'YES' ? 'bg-emerald-500 text-white' :
+                                            res.verdict === 'NO' ? 'bg-red-500 text-white' :
+                                            'bg-orange-500 text-white'
+                                        }">
+                                            VERDICT: ${res.verdict}
+                                        </div>
+                                    </div>
+
+                                    <div class="mb-8 p-6 bg-slate-50 rounded-3xl border border-slate-100 italic text-slate-600 text-sm">
+                                        "${res.verdictReason}"
+                                    </div>
+
+                                    <div class="grid sm:grid-cols-3 gap-6">
+                                        ${Object.entries(res.data.healthIndicators || {}).map(([key, info]) => `
+                                            <div class="text-center space-y-3">
+                                                <div class="w-full aspect-square rounded-3xl flex flex-col items-center justify-center border-2 ${
+                                                    info.level === 'low' ? 'bg-emerald-50 border-emerald-100 text-emerald-700' :
+                                                    info.level === 'medium' ? 'bg-orange-50 border-orange-100 text-orange-700' :
+                                                    'bg-red-50 border-red-100 text-red-700'
+                                                }">
+                                                    <div class="text-xs font-bold uppercase tracking-widest opacity-60 mb-1">${key}</div>
+                                                    <div class="text-2xl font-black">${info.value}</div>
+                                                    <div class="text-xs font-bold mt-1 uppercase">${info.level}</div>
+                                                </div>
+                                            </div>
+                                        `).join('')}
+                                    </div>
+                                    
+                                    <div class="mt-10">
+                                        <h4 class="font-bold text-slate-900 mb-4">Nutritional Breakdown</h4>
+                                        <div class="space-y-3">
+                                            ${Object.entries(res.data.nutritionData || {}).map(([key, val]) => `
+                                                <div class="flex items-center justify-between p-3 bg-slate-50 rounded-xl border border-slate-100">
+                                                    <span class="text-slate-600 font-medium">${key}</span>
+                                                    <span class="font-bold text-slate-900">${val}</span>
+                                                </div>
+                                            `).join('')}
+                                        </div>
+                                    </div>
+                                </div>
+                            `}
+
+                            <div class="space-y-4">
+                                <h3 class="text-xl font-bold text-slate-900">Key Insights</h3>
+                                <div class="grid sm:grid-cols-2 gap-4">
+                                    <div class="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
+                                        <div class="flex items-center gap-2 text-emerald-600 font-bold mb-4">
+                                            <i data-lucide="check-circle-2" class="w-5 h-5"></i> Suggestions
+                                        </div>
+                                        <ul class="space-y-3">
+                                            ${res.suggestions.map(s => `
+                                                <li class="text-sm text-slate-600 flex gap-2">
+                                                    <span class="text-emerald-500 font-bold">•</span> ${s}
+                                                </li>
+                                            `).join('')}
+                                        </ul>
+                                    </div>
+                                    ${res.risks && res.risks.length > 0 ? `
+                                        <div class="bg-red-50 p-6 rounded-3xl border border-red-100 shadow-sm">
+                                            <div class="flex items-center gap-2 text-red-600 font-bold mb-4">
+                                                <i data-lucide="alert-circle" class="w-5 h-5"></i> Risk Alerts
+                                            </div>
+                                            <ul class="space-y-3">
+                                                ${res.risks.map(r => `
+                                                    <li class="text-sm text-red-700 flex gap-2">
+                                                        <span class="text-red-500 font-bold">•</span> ${r}
+                                                    </li>
+                                                `).join('')}
+                                            </ul>
+                                        </div>
+                                    ` : `
+                                        <div class="bg-emerald-50 p-6 rounded-3xl border border-emerald-100 shadow-sm">
+                                            <div class="flex items-center gap-2 text-emerald-600 font-bold mb-4">
+                                                <i data-lucide="check-circle-2" class="w-5 h-5"></i> Safety Check
+                                            </div>
+                                            <p class="text-sm text-emerald-700">No major risks detected. Keep up the good work!</p>
+                                        </div>
+                                    `}
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="space-y-6">
+                            <div class="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm">
+                                <h4 class="font-bold text-slate-900 mb-4 flex items-center gap-2">
+                                    <i data-lucide="star" class="w-4 h-4 text-orange-500"></i> Pro Tips
+                                </h4>
+                                <div class="space-y-4">
+                                    ${res.tips.map(tip => `
+                                        <div class="p-3 bg-slate-50 rounded-xl text-sm text-slate-600 border-l-4 border-emerald-500">
+                                            ${tip}
+                                        </div>
+                                    `).join('')}
+                                </div>
+                            </div>
+
+                            <div class="bg-slate-900 p-6 rounded-3xl text-white">
+                                <i data-lucide="zap" class="w-8 h-8 text-emerald-400 mb-4"></i>
+                                <h4 class="font-bold mb-2">Did you know?</h4>
+                                <p class="text-slate-400 text-sm italic">"${res.funFact}"</p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderDashboard() {
+            return `
+                <div class="space-y-8">
+                    <div class="flex items-center justify-between">
+                        <div>
+                            <h2 class="text-3xl font-bold text-slate-900">Your Health Dashboard</h2>
+                            <p class="text-slate-500">Tracking your progress and history.</p>
+                        </div>
+                        <button id="btn-back-selection" class="px-6 py-2 bg-emerald-500 hover:bg-emerald-600 text-white rounded-full font-bold transition-colors">
+                            New Analysis
+                        </button>
+                    </div>
+
+                    <div class="grid sm:grid-cols-3 gap-6">
+                        <div class="bg-white p-6 rounded-3xl border border-slate-100 card-shadow">
+                            <div class="text-slate-500 text-xs font-bold uppercase mb-2">Total Checks</div>
+                            <div class="text-4xl font-black text-slate-900">${state.history.length}</div>
+                        </div>
+                        <div class="bg-white p-6 rounded-3xl border border-slate-100 card-shadow">
+                            <div class="text-slate-500 text-xs font-bold uppercase mb-2">Posture Avg</div>
+                            <div class="text-4xl font-black text-emerald-500">
+                                ${Math.round(state.history.filter(h => h.type === 'posture').reduce((acc, curr) => acc + curr.score, 0) / (state.history.filter(h => h.type === 'posture').length || 1))}%
+                            </div>
+                        </div>
+                        <div class="bg-white p-6 rounded-3xl border border-slate-100 card-shadow">
+                            <div class="text-slate-500 text-xs font-bold uppercase mb-2">Food Scans</div>
+                            <div class="text-4xl font-black text-orange-500">${state.history.filter(h => h.type === 'food').length}</div>
+                        </div>
+                    </div>
+
+                    <div class="bg-white rounded-[2.5rem] border border-slate-100 card-shadow overflow-hidden">
+                        <div class="p-8 border-b border-slate-100 flex items-center justify-between">
+                            <h3 class="text-xl font-bold">Recent Activity</h3>
+                            <button id="btn-clear-history" class="text-xs font-bold text-red-500 hover:text-red-600 uppercase tracking-widest">Clear All</button>
+                        </div>
+                        <div class="divide-y divide-slate-50">
+                            ${state.history.length > 0 ? state.history.map(h => `
+                                <div class="p-6 flex items-center justify-between hover:bg-slate-50 transition-colors cursor-pointer history-item" data-id="${h.id}">
+                                    <div class="flex items-center gap-4">
+                                        <div class="w-12 h-12 rounded-2xl flex items-center justify-center ${h.type === 'posture' ? 'bg-emerald-100 text-emerald-600' : 'bg-orange-100 text-orange-600'}">
+                                            <i data-lucide="${h.type === 'posture' ? 'activity' : 'utensils'}" class="w-6 h-6"></i>
+                                        </div>
+                                        <div>
+                                            <div class="font-bold text-slate-900">${h.title}</div>
+                                            <div class="text-xs text-slate-500">${new Date(h.date).toLocaleDateString()} at ${new Date(h.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
+                                        </div>
+                                    </div>
+                                    <div class="flex items-center gap-4">
+                                        ${h.type === 'posture' ? `
+                                            <div class="text-right">
+                                                <div class="font-black text-slate-900">${h.score}%</div>
+                                                <div class="text-[10px] font-bold uppercase text-slate-400">Score</div>
+                                            </div>
+                                        ` : `
+                                            <div class="px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-widest ${
+                                                h.verdict === 'YES' ? 'bg-emerald-100 text-emerald-700' :
+                                                h.verdict === 'NO' ? 'bg-red-100 text-red-700' :
+                                                'bg-orange-100 text-orange-700'
+                                            }">
+                                                ${h.verdict}
+                                            </div>
+                                        `}
+                                        <i data-lucide="chevron-right" class="w-5 h-5 text-slate-300"></i>
+                                    </div>
+                                </div>
+                            `).join('') : `
+                                <div class="p-12 text-center text-slate-400">
+                                    <i data-lucide="calendar" class="w-12 h-12 mx-auto mb-4 opacity-20"></i>
+                                    <p>No activity recorded yet.</p>
+                                </div>
+                            `}
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderCamera() {
+            return `
+                <div class="fixed inset-0 bg-black z-[100] flex flex-col">
+                    <div class="p-4 flex justify-between items-center text-white">
+                        <button id="btn-close-camera" class="p-2 hover:bg-white/10 rounded-full">
+                            <i data-lucide="arrow-left" class="w-6 h-6"></i>
+                        </button>
+                        <span class="font-bold uppercase tracking-widest text-sm">
+                            ${state.captureSource === 'screen' ? 'Share Screen' : (state.mode === 'posture' ? 'Record Workout' : 'Scan Food Label')}
+                        </span>
+                        <div class="w-10"></div>
+                    </div>
+                    
+                    <div class="flex-1 relative overflow-hidden flex items-center justify-center">
+                        <video id="preview-video" autoplay playsinline muted class="w-full h-full object-cover"></video>
+                        ${state.isRecording ? `
+                            <div class="absolute top-4 right-4 flex items-center gap-2 bg-red-500 text-white px-3 py-1 rounded-full text-xs font-bold animate-pulse">
+                                <div class="w-2 h-2 bg-white rounded-full"></div> RECORDING
+                            </div>
+                        ` : ''}
+                    </div>
+
+                    <div class="p-8 flex justify-center items-center gap-8 bg-black/50 backdrop-blur-md">
+                        ${state.mode === 'food' ? `
+                            <button id="btn-take-photo" class="w-20 h-20 rounded-full border-4 border-white flex items-center justify-center group active-scale transition-transform">
+                                <div class="w-16 h-16 rounded-full bg-white group-hover:bg-slate-200 transition-colors"></div>
+                            </button>
+                        ` : `
+                            ${!state.isRecording ? `
+                                <button id="btn-start-recording" class="w-20 h-20 rounded-full border-4 border-white flex items-center justify-center group active-scale transition-transform">
+                                    <div class="w-16 h-16 rounded-full bg-red-500 group-hover:bg-red-600 transition-colors"></div>
+                                </button>
+                            ` : `
+                                <button id="btn-stop-recording" class="w-20 h-20 rounded-full border-4 border-white flex items-center justify-center group active-scale transition-transform">
+                                    <div class="w-8 h-8 rounded-sm bg-red-500"></div>
+                                </button>
+                            `}
+                        `}
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderChart() {
+            const ctx = document.getElementById('score-chart').getContext('2d');
+            new Chart(ctx, {
+                type: 'bar',
+                data: {
+                    labels: ['Score'],
+                    datasets: [{
+                        label: 'Posture Score',
+                        data: [state.result.score],
+                        backgroundColor: state.result.score > 80 ? '#10b981' : state.result.score > 50 ? '#f59e0b' : '#ef4444',
+                        borderRadius: 20,
+                        barThickness: 60
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    scales: {
+                        y: {
+                            beginAtZero: true,
+                            max: 100,
+                            display: false
+                        },
+                        x: {
+                            display: false
+                        }
+                    },
+                    plugins: {
+                        legend: {
+                            display: false
+                        },
+                        tooltip: {
+                            enabled: true
+                        }
+                    }
+                }
+            });
+        }
+
+        // --- Event Listeners ---
+        function attachEventListeners() {
+            // Logo
+            const logo = document.getElementById('logo');
+            if (logo) logo.onclick = () => setState({ step: 'selection', mode: null, result: null });
+
+            // User Profile
+            const profile = document.getElementById('user-profile');
+            if (profile) profile.onclick = () => setState({ step: 'dashboard' });
+
+            // Login Form
+            const loginForm = document.getElementById('login-form');
+            if (loginForm) {
+                loginForm.onsubmit = (e) => {
+                    e.preventDefault();
+                    const name = document.getElementById('user-name').value;
+                    const age = document.getElementById('user-age').value;
+                    const email = document.getElementById('user-email').value;
+                    if (name && email) {
+                        setState({ userInfo: { name, age, email }, step: 'selection' });
+                    }
+                };
+            }
+
+            // Selection
+            const btnPosture = document.getElementById('btn-posture');
+            if (btnPosture) btnPosture.onclick = () => setState({ mode: 'posture', step: 'upload' });
+            const btnFood = document.getElementById('btn-food');
+            if (btnFood) btnFood.onclick = () => setState({ mode: 'food', step: 'upload' });
+
+            // Upload
+            const btnBack = document.getElementById('btn-back');
+            if (btnBack) btnBack.onclick = () => setState({ step: 'selection', mode: null });
+            const btnCamera = document.getElementById('btn-camera');
+            if (btnCamera) btnCamera.onclick = () => startMedia('camera');
+            const btnScreen = document.getElementById('btn-screen');
+            if (btnScreen) btnScreen.onclick = () => startMedia('screen');
+            const fileUpload = document.getElementById('file-upload');
+            if (fileUpload) {
+                fileUpload.onchange = (e) => {
+                    const file = e.target.files[0];
+                    if (file) processAnalysis(file);
+                };
+            }
+
+            // Result
+            const btnViewHistory = document.getElementById('btn-view-history');
+            if (btnViewHistory) btnViewHistory.onclick = () => setState({ step: 'dashboard' });
+            const btnNewCheck = document.getElementById('btn-new-check');
+            if (btnNewCheck) btnNewCheck.onclick = () => setState({ step: 'selection', mode: null, result: null });
+
+            // Dashboard
+            const btnBackSelection = document.getElementById('btn-back-selection');
+            if (btnBackSelection) btnBackSelection.onclick = () => setState({ step: 'selection', mode: null, result: null });
+            const btnClearHistory = document.getElementById('btn-clear-history');
+            if (btnClearHistory) btnClearHistory.onclick = () => {
+                if (confirm('Are you sure you want to clear all history?')) {
+                    setState({ history: [] });
+                }
+            };
+            const historyItems = document.querySelectorAll('.history-item');
+            historyItems.forEach(item => {
+                item.onclick = () => {
+                    const id = item.getAttribute('data-id');
+                    const res = state.history.find(h => h.id === id);
+                    if (res) {
+                        setState({ result: res, mode: res.type, step: 'result' });
+                    }
+                };
+            });
+
+            // Camera
+            const btnCloseCamera = document.getElementById('btn-close-camera');
+            if (btnCloseCamera) btnCloseCamera.onclick = stopMedia;
+            const btnTakePhoto = document.getElementById('btn-take-photo');
+            if (btnTakePhoto) btnTakePhoto.onclick = takePhoto;
+            const btnStartRecording = document.getElementById('btn-start-recording');
+            if (btnStartRecording) btnStartRecording.onclick = startRecording;
+            const btnStopRecording = document.getElementById('btn-stop-recording');
+            if (btnStopRecording) btnStopRecording.onclick = stopRecording;
+        }
+
+        // --- Initial Render ---
+        render();
+
+        // Fun Fact Interval
+        setInterval(() => {
+            if (state.step === 'selection') {
+                setState({ currentFunFact: FUN_FACTS[Math.floor(Math.random() * FUN_FACTS.length)] });
+            }
+        }, 8000);
+
+    </script>
+</body>
+</html>
